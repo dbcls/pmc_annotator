@@ -46,3 +46,16 @@ def test_basic_parsing():
 if __name__ == "__main__":
     test_basic_parsing()
     print("\n✓ test_basic_parsing passed")
+
+
+def test_text_content_keeps_comment_tail_and_break():
+    from lxml import etree
+    from pmc_annotator.preprocess import _text_content
+
+    # tail text after a comment / PI must not be dropped
+    assert _text_content(etree.fromstring("<p>A<!--x-->B</p>")) == "AB"
+    assert _text_content(etree.fromstring("<p>A<?pi x?>B</p>")) == "AB"
+    # <break/> separates tokens so accession \b boundaries survive
+    assert _text_content(
+        etree.fromstring("<td>NM_170079<break/>NM_206490</td>")
+    ) == "NM_170079 NM_206490"
