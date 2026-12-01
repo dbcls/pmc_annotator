@@ -63,12 +63,12 @@ def _text_content(elem) -> str:
         if node.text:
             parts.append(node.text)
         for child in node:
-            if not isinstance(child.tag, str):
-                continue  # comment / PI
-            if child.tag == "break":
-                parts.append(" ")
-            else:
-                walk(child)
+            # コメント・PI は子の中身を辿らないが、tail は必ず残す
+            if isinstance(child.tag, str):
+                if child.tag == "break":
+                    parts.append(" ")
+                else:
+                    walk(child)
             if child.tail:
                 parts.append(child.tail)
 
