@@ -133,7 +133,11 @@ def build_payload(usage_long_path, patterns_path=None, run_label=None, windows_p
     # usage_long keeps it even though curie/norm_id strip the version. Rows
     # with no role (out-of-scope, or unmatched) are '(none)'.
     ROLE_ORDER = ['generated', 'used', 'mentioned']
-    if usage_roles_path and Path(usage_roles_path).exists():
+    if usage_roles_path is not None:
+        if not Path(usage_roles_path).exists():
+            raise FileNotFoundError(
+                f'--usage-roles file not found: {usage_roles_path} '
+                '(pass an existing path, or omit --usage-roles to skip roles)')
         roles = pd.read_csv(usage_roles_path, sep='\t', dtype=str)[
             ['doc_id', 'dataset', 'id', 'role']].drop_duplicates(
             ['doc_id', 'dataset', 'id'])
@@ -232,11 +236,17 @@ def build_payload(usage_long_path, patterns_path=None, run_label=None, windows_p
                          .rename('n_links').reset_index()
                          .sort_values('n_links', ascending=False))
     role_by_year = None
-    if doc_year_path and Path(doc_year_path).exists():
+    if doc_year_path is not None:
+        if not Path(doc_year_path).exists():
+            raise FileNotFoundError(
+                f'--doc-year file not found: {doc_year_path} '
+                '(pass an existing path, or omit --doc-year to skip the over-time view)')
         yr = pd.read_csv(doc_year_path, sep='\t', dtype=str, header=None,
                          names=['doc_id', 'year']).drop_duplicates('doc_id')
         ry = denom[rmask].merge(yr, on='doc_id', how='left')
-        ry = ry[ry['year'].notna() & (ry['year'] != '')]
+        # make_doc_year writes a missing year as the literal 'NA', not '' --
+        # drop those so they don't form a bogus 'NA' year bucket.
+        ry = ry[ry['year'].notna() & ~ry['year'].isin(['', 'NA'])]
         role_by_year = (ry.groupby(['year', 'role'])['curie'].size()
                         .rename('n_links').reset_index().sort_values('year'))
 
