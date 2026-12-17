@@ -28,6 +28,8 @@ mentioned," but **does the referenced entry actually exist**, and **what role do
 
 ## 2. How this connects to Identifiers.org
 
+This is the part most relevant to you, and where collaboration is natural:
+
 - **CURIEs and prefixes everywhere.** Extracted identifiers are carried as CURIEs (`db:localid`). The
   bridge between **TogoID prefixes ↔ Identifiers.org prefixes ↔ RDF Portal native URI namespaces** is
   maintained as a "prefix relation map" (a lookup table). Reconciling these namespaces is exactly the
@@ -37,7 +39,7 @@ mentioned," but **does the referenced entry actually exist**, and **what role do
   *"does this token, found in running prose, correspond to an entry that actually exists at the source?"*
   We call that **existence verification** (details in §4). Resolution and existence verification compose
   well — a resolvable prefix plus a verified local entry is a stronger provenance signal than either alone.
-- **A finding worth sharing.** We tested whether **registry
+- **A finding worth sharing (stated plainly, not as criticism).** We tested whether **registry
   validation patterns could be reused as *extraction* patterns** over free text. They cannot on their own:
   every one of 21 audited false positives *passed the official syntax patterns*. This is expected and not a
   defect — a validation pattern answers *"is this a syntactically well-formed X accession?"*, whereas
@@ -47,7 +49,7 @@ mentioned," but **does the referenced entry actually exist**, and **what role do
 - **EBI-hosted deposit resources are our biggest recall gap.** Our deposit-side recall is currently
   bottlenecked by **ENA and PDB** (≈98% of misses), and the resources that EuropePMC extracts but we don't
   are largely **EBI deposition databases** (PRIDE, MetaboLights, EMPIAR, EMDB, BioStudies, EGA, ArrayExpress,
-  AlphaFold).
+  AlphaFold). You know these formats intimately — an obvious place to contribute.
 
 ---
 
@@ -159,9 +161,10 @@ windows tokenize far above a chars/4 estimate and overflow 8192).
 
 ## 7. Status & where you could plug in (hackathon)
 
-**Done:** extraction, existence verification (T2/T3), metrics, year distribution, and the full role-classifier
-pipeline applied across the feasibility subset. **Open:** gold labeling → evaluation → folding roles back into
-the metrics; and scaling from 6.4% to the full 15,649 shards.
+**Done:** extraction, existence verification (T2/T3), metrics, year distribution, the full role-classifier
+pipeline applied across the feasibility subset, gold labeling (221 development + 200 held-out), and
+role-classifier evaluation (development macro-F1 0.913; proximity-guard held-out 0.904). **Open:** folding
+roles back into the metrics / dashboard; and scaling from 6.4% to the full 15,649 shards.
 
 Entry points, several touching your expertise:
 - **EBI-deposit extractors (highest impact).** Add ENA + PDB recall and the EPMC-unique EBI resources
@@ -226,6 +229,7 @@ Entry points, several touching your expertise:
 
 ## Glossary
 - **PMC OA** — PubMed Central Open Access subset (full-text XML, redistributable).
+- **SPReAD** — the grant this work is associated with.
 - **TogoID / RDF Portal** — DBCLS (Japan) identifier-conversion service and SPARQL data portal.
 - **HunFlair2** — biomedical NER model (concept layer).
 - **CURIE** — compact URI, `prefix:localid`.
