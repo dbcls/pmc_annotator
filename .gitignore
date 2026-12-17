@@ -5,3 +5,4 @@ local.env
 *.sqlite
 ~$*
 .claude/
+src/pmc_annotator.egg-info/

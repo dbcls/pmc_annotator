@@ -161,11 +161,11 @@ tr.evidence-row:hover { background: none; }
 <div class="wrap">
   <h1>Data Reuse Dashboard</h1>
   <p class="subtitle" id="subtitleLine">Loading...</p>
-  <p class="caveat">Scope: confirmed accessions only, out-of-scope databases excluded from these totals (Decision 1). Figures reflect this run's subset, not the full PMC corpus -- treat as a lower bound. <b>Role (generated / used / mentioned) is not included</b> -- see the placeholder below for why.</p>
+  <p class="caveat">Scope: confirmed accessions only, out-of-scope databases excluded from these totals (Decision 1). Figures reflect this run's subset, not the full PMC corpus -- treat as a lower bound. Role (generated / used / mentioned) is summarised on the <b>Roles</b> tab (when the role stage has been run).</p>
 
   <div class="page-tabs" id="pageTabs">
     <button data-page="home" class="active">Dashboard</button>
-    <button data-page="role">Role &times; year</button>
+    <button data-page="role">Roles</button>
     <button data-page="crosstab">Credit &times; data type</button>
     <button data-page="bydb">By database</button>
     <button data-page="reused">Most reused</button>
@@ -193,19 +193,10 @@ tr.evidence-row:hover { background: none; }
   </section>
 
   <section id="page-role" class="page" hidden>
-    <div class="card placeholder-card">
-      <h2>Created vs. used over time</h2>
-      <p class="desc">The design's primary headline (Decision 2 / Suggestion) -- role assigned per (paper, accession), trended by publication year.</p>
-      <div class="placeholder-body">
-        <div class="placeholder-icon">&#9203;</div>
-        <div class="placeholder-text">
-          <b>Not yet available.</b> Role classification needs the LLM stage
-          (<code>build_windows</code> &rarr; <code>role_prepass</code> &rarr; <code>build_llm_payloads</code> &rarr; <code>role_llm_run</code>),
-          which requires a live LLM server and has not been run on this dataset.
-          Publication year also needs an <code>oa_file_list.csv</code> not currently available.
-          This card will replace itself once both exist -- no placeholder numbers shown.
-        </div>
-      </div>
+    <div class="card">
+      <h2 id="roleHeading">Role classification</h2>
+      <p class="desc" id="roleDesc"></p>
+      <div id="roleBody"></div>
     </div>
   </section>
 
@@ -559,13 +550,65 @@ function renderMiniBars(containerId, records, valueKey, labelKey) {
 renderMiniBars('oracleBars', DATA.by_oracle, 'n_links', 'oracle');
 renderMiniBars('confidenceBars', DATA.by_confidence, 'n_links', 'confidence');
 
+// ---------- Roles tab ----------
+(function renderRole() {
+  const ROLE_ORDER = DATA.role_order || ['generated', 'used', 'mentioned'];
+  const COLOR = { generated: 'var(--series-3)', used: 'var(--series-1)', mentioned: 'var(--series-4)' };
+  const desc = document.getElementById('roleDesc');
+  const body = document.getElementById('roleBody');
+  if (!desc || !body) return;
+  if (!DATA.has_roles) {
+    desc.textContent = 'Role classification has not been run on this dataset yet.';
+    body.innerHTML = '<div class="placeholder-body"><div class="placeholder-icon">&#9203;</div>'
+      + '<div class="placeholder-text"><b>Not yet available.</b> Run the LLM stage '
+      + '(<code>build_windows</code> &rarr; <code>role_prepass</code> &rarr; <code>build_llm_payloads</code> &rarr; <code>role_llm_run</code>) '
+      + 'and regenerate with <code>--usage-roles</code>.</div></div>';
+    return;
+  }
+  const byRole = {}; (DATA.by_role || []).forEach(r => { byRole[r.role] = r; });
+  const total = ROLE_ORDER.reduce((s, r) => s + ((byRole[r] && byRole[r].n_links) || 0), 0) || 1;
+  desc.innerHTML = 'Each (paper, accession) reference is <b>generated</b> (this paper deposited it), '
+    + '<b>used</b> (a pre-existing record or reference resource taken as input), or '
+    + '<b>mentioned</b> (named only). Counts are distinct links in this run.';
+  let html = '<div style="display:flex;height:22px;border-radius:5px;overflow:hidden;margin:4px 0 16px;max-width:560px;font-size:11px;color:#fff;text-align:center;line-height:22px">';
+  ROLE_ORDER.forEach(r => {
+    const n = (byRole[r] && byRole[r].n_links) || 0, pct = 100 * n / total;
+    if (pct > 0) html += '<div title="' + r + ' ' + fmt(n) + '" style="width:' + pct.toFixed(1) + '%;background:' + (COLOR[r] || 'var(--text-muted)') + '">' + (pct >= 7 ? r : '') + '</div>';
+  });
+  html += '</div>';
+  html += '<table class="datatable" style="max-width:520px"><thead><tr><th style="text-align:left">role</th><th>links</th><th>papers</th><th>share</th></tr></thead><tbody>';
+  ROLE_ORDER.forEach(r => { const o = byRole[r] || { n_links: 0, n_papers: 0 };
+    html += '<tr><td style="text-align:left">' + r + '</td><td>' + fmt(o.n_links) + '</td><td>' + fmt(o.n_papers) + '</td><td>' + (100 * o.n_links / total).toFixed(1) + '%</td></tr>'; });
+  html += '</tbody></table>';
+  const classes = (DATA.class_order || []).filter(c => c !== 'out_of_scope');
+  const rc = {}; (DATA.role_by_class || []).forEach(x => { (rc[x.class] = rc[x.class] || {})[x.role] = x.n_links; });
+  if (classes.some(c => rc[c])) {
+    html += '<h3 style="font-size:13px;margin:20px 0 6px">By credit class</h3>';
+    html += '<table class="datatable" style="max-width:640px"><thead><tr><th style="text-align:left">credit class</th>' + ROLE_ORDER.map(r => '<th>' + r + '</th>').join('') + '</tr></thead><tbody>';
+    classes.forEach(c => { if (!rc[c]) return;
+      html += '<tr><td style="text-align:left">' + (CLASS_LABEL[c] || c) + '</td>' + ROLE_ORDER.map(r => '<td>' + fmt((rc[c] && rc[c][r]) || 0) + '</td>').join('') + '</tr>'; });
+    html += '</tbody></table>';
+  }
+  if (DATA.role_by_year && DATA.role_by_year.length) {
+    const years = [...new Set(DATA.role_by_year.map(x => x.year))].sort();
+    const ry = {}; DATA.role_by_year.forEach(x => { (ry[x.year] = ry[x.year] || {})[x.role] = x.n_links; });
+    html += '<h3 style="font-size:13px;margin:20px 0 6px">Over time (by publication year)</h3>';
+    html += '<table class="datatable" style="max-width:640px"><thead><tr><th style="text-align:left">year</th>' + ROLE_ORDER.map(r => '<th>' + r + '</th>').join('') + '</tr></thead><tbody>';
+    years.forEach(y => { html += '<tr><td style="text-align:left">' + y + '</td>' + ROLE_ORDER.map(r => '<td>' + fmt((ry[y] && ry[y][r]) || 0) + '</td>').join('') + '</tr>'; });
+    html += '</tbody></table>';
+  } else {
+    html += '<p class="desc" style="margin-top:16px">Over-time view needs publication-year data -- regenerate with <code>--doc-year</code>.</p>';
+  }
+  body.innerHTML = html;
+})();
+
 const FACET_TOP_N = 8;
 let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
 
 (function renderExplore() {
   const rows = DATA.rows;
   let sortKey = 'n_in_doc', sortDir = -1;
-  const selections = { class: new Set(), data_type: new Set(), db: new Set(), section: new Set(), oracle: new Set(), confidence: new Set() };
+  const selections = { class: new Set(), data_type: new Set(), db: new Set(), section: new Set(), role: new Set(), oracle: new Set(), confidence: new Set() };
   const expanded = new Set(); // facet keys currently showing all options
   const facetDefs = {
     class: { label: 'Credit class', labelFn: v => CLASS_LABEL[v] || v },
@@ -573,6 +616,7 @@ let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
     db: { label: 'Database' },
     section: { label: 'Section' },
   };
+  if (DATA.has_roles) facetDefs.role = { label: 'Role' };
   const qaFacetDefs = {
     oracle: { label: 'Verification route (oracle)' },
     confidence: { label: 'Extraction confidence' },
@@ -694,6 +738,7 @@ let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
       let html = `<td><a class="doc-link" href="${pmcUrl(r.doc_id)}" target="_blank" rel="noopener">${r.doc_id}</a></td>` +
         `<td>${accCell}${ev ? ' <span class="ev-hint">&#128269;</span>' : ''}</td><td>${CLASS_LABEL[r.class] || r.class}</td><td>${r.data_type}</td>` +
         `<td>${r.section}</td>`;
+      if (DATA.has_roles) html += `<td>${r.role}</td>`;
       if (CURRENT_VIEW === 'qa') html += `<td>${r.oracle}</td><td>${r.confidence}</td>`;
       html += `<td>${fmt(r.n_in_doc)}</td>`;
       const tr = document.createElement('tr');
@@ -709,7 +754,7 @@ let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
           detail.className = 'evidence-row';
           const occNote = ev.n_occurrences > 1 ? `${fmt(ev.n_occurrences)} occurrences in this paper (showing one representative excerpt)` : '1 occurrence in this paper';
           const alignNote = ev.align_ok ? '' : ' <span class="ev-caveat">-- extracted from a table/list context, alignment approximate</span>';
-          detail.innerHTML = `<td colspan="${6 + extraCols}"><div class="evidence-card">` +
+          detail.innerHTML = `<td colspan="${(DATA.has_roles ? 7 : 6) + extraCols}"><div class="evidence-card">` +
             `<div class="evidence-meta">${ev.section_type || 'section unknown'} &middot; ${occNote}${alignNote}</div>` +
             `<div class="evidence-text">${renderEvidenceHtml(ev.window_text)}</div>` +
             `</div></td>`;
@@ -718,7 +763,7 @@ let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
       }
       tbody.appendChild(tr);
     });
-    const totalCols = 6 + extraCols;
+    const totalCols = (DATA.has_roles ? 7 : 6) + extraCols;
     if (filtered.length === 0) {
       tbody.innerHTML = `<tr><td colspan="${totalCols}" style="text-align:center;color:var(--text-muted)">no rows match</td></tr>`;
     } else if (filtered.length > MAX_ROWS) {
@@ -734,6 +779,7 @@ let CURRENT_VIEW = 'public'; // 'public' | 'qa' -- driven by the page-level tabs
       ['class', 'credit class', true], ['data_type', 'data type', true],
       ['section', 'section', true],
     ];
+    if (DATA.has_roles) baseCols.push(['role', 'role', true]);
     const qaCols = [['oracle', 'oracle', true], ['confidence', 'confidence', true]];
     const cols = CURRENT_VIEW === 'qa' ? [...baseCols, ...qaCols, ['n_in_doc', 'occurrences', false]]
                                : [...baseCols, ['n_in_doc', 'occurrences', false]];
