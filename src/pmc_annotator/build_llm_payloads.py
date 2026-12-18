@@ -5,6 +5,10 @@ build_llm_payloads.py — 役割判定 部品(b1): doc-level LLM ペイロード
 role_prelim_*.tsv(to_llm=1) + windows.jsonl を doc 単位に束ね、Messages API 形の
 リクエストを llm_payloads.jsonl に出力。system(ルーブリック)は prompt cache 前提で
 全 doc 共通。トークン概算と(価格指定時の)コストを stderr に表示。実呼び出しは (b2)。
+
+チャンク分割は「エンティティ件数」ではなく「トークン予算」で行う(密なアクセッション
+羅列での context 溢れ / 出力途切れ / Timeout を構造的に回避)。窓は «...» マーカーを
+中心に切り詰める。出力キーのマニフェストは常にそのチャンクの ID だけで生成する。
 """
 from __future__ import annotations
 import argparse, csv, json, sys
@@ -21,15 +25,25 @@ Assign exactly one role per identifier:
   Signals: Data Availability / Accession Numbers sections; "deposited", "submitted",
   "we generated/sequenced", "the following data were generated", "has been deposited".
   Credit goes to this paper's authors.
-- "used": a pre-existing dataset or reference resource is taken as input/material for
-  this study's analysis. Signals: "downloaded/obtained/retrieved from", "reanalyzed",
-  "we used data from", "publicly available data ... we compared to", aligning/mapping
-  to a reference genome/assembly, or using it as the query/reference.
+- "used": a pre-existing dataset, reference resource, or biological material (a
+  strain/organism, cell line, or clone) is taken as input/material for this study.
+  Signals: "downloaded/obtained/retrieved from",
+  "reanalyzed", "we used data from", "publicly available data ... we compared to",
+  aligning/mapping to a reference genome/assembly, or using it as the query/reference.
+  Also "used" when an accession identifies a gene/transcript/protein/miRNA whose
+  SEQUENCE this study consumes as experimental material — designing primers, probes,
+  siRNA/shRNA or guides; cloning/subcloning or building a plasmid/construct; or as the
+  reference for mutation/polymorphism/variant detection — EVEN when written
+  parenthetically as "GeneName (accession NM_...)". Likewise, obtaining a biological
+  material — a strain/organism, cell line, or clone — by its registry/accession ID and
+  then using it in the experiments is "used".
   Credit goes to the ORIGINAL depositor.
-- "mentioned": the identifier appears but the dataset is neither produced nor consumed
-  as data here. Includes: naming an entity (a gene/protein/domain by its accession),
-  examples, related-work citations, a BLAST/search HIT reported as a result, database
-  or tool descriptions.
+- "mentioned": the identifier only NAMES or CITES an entity, with NO use of its
+  sequence/data and NO acquisition/use of it as material in THIS paper. Includes: naming
+  a gene/protein/domain by its accession; stating a property/annotation of it (e.g.
+  "X (NM_...) lacks an intron"); a pointer to where a protocol/record is described
+  (e.g. "procedure is described in GEO sample GSM..."); examples; related-work
+  citations; a BLAST/search HIT reported as a result; database or tool descriptions.
 
 Rules:
 - Decide from the WINDOW TEXT. The «...» markers show the exact identifier occurrence.
@@ -42,15 +56,39 @@ Rules:
 - evidence_span: a short quote (<= 15 words) copied from the window that justifies the role.
 - confidence: 0.0-1.0.
 
+Examples:
+- "GAPDH («NM_204305») ggagtcaacggatttggcc" (primer from the sequence) -> used
+- "siRNAs targeting c-Met (accession no. «NM_000245»)" -> used
+- "BACE(-/-) mice («MGI:2389228») were obtained from Jackson Laboratory" -> used
+- "LAMA2 («NM_000426»), lacking an intron in mouse" -> mentioned
+- "procedure is fully described in sample series «GSM162978» in the GEO" -> mentioned
+- "the IUPAC name for abietic acid («CHEBI:28987») is ..." -> mentioned
+
 Return ONLY a JSON object of this exact shape, no prose, no markdown fences:
 {"results": [{"id": "<identifier>", "role": "generated|used|mentioned", "evidence_span": "<<=15 words from the window>", "confidence": 0.0}]}
 Include exactly one results entry for every identifier in the INPUT, copying the identifier string verbatim into "id".
 """
 
 
-def est_tokens(s: str) -> int:
-    # 英語のざっくり近似: 約4文字/トークン
-    return (len(s) + 3) // 4
+def est_tokens(s: str, cpt: float = 4.0) -> int:
+    # 英語ルーブリックは ~4文字/tok。密なアクセッション羅列は cpt を下げて渡す。
+    return int(len(s) / cpt) + 1
+
+
+_MARK = "«"
+def truncate_window_centered(text: str, keep: int) -> str:
+    """«...» を中心に keep 文字へ切り詰める(改行を含む本文もそのまま対象)。"""
+    if keep <= 0 or len(text) <= keep:
+        return text
+    c = text.find(_MARK)
+    if c < 0:
+        c = len(text) // 2
+    half = keep // 2
+    a = max(0, c - half); b = min(len(text), c + half)
+    snip = text[a:b]
+    if a > 0:          snip = "… " + snip
+    if b < len(text):  snip = snip + " …"
+    return snip
 
 
 def load_prelim(path):
@@ -88,7 +126,8 @@ def load_best_windows(path):
 
 
 def build_user_text(entities):
-    """doc 内の対象 entity 群 -> user メッセージ本文"""
+    """doc 内の対象 entity 群 -> user メッセージ本文。
+    末尾の出力キー・マニフェストは、渡された entities(=このチャンク)の ID だけで生成する。"""
     lines = ["Classify the role of each identifier below. Return the JSON object described "
              "in the system message.\n"]
     for i, e in enumerate(entities, 1):
@@ -109,7 +148,8 @@ def main():
     ap.add_argument("--out", required=True, help="出力 llm_payloads.jsonl")
     ap.add_argument("--model-upper", default="claude-sonnet-5", help="deposit 系 doc 用(仮)")
     ap.add_argument("--model-cheap", default="claude-haiku-4-5", help="derived 残余 doc 用(仮)")
-    ap.add_argument("--max-window-chars", type=int, default=1500)
+    ap.add_argument("--max-window-chars", type=int, default=1500,
+                    help="窓の最大長。«...» を中心に切り詰める(密な回は 1200 推奨)")
     ap.add_argument("--show", type=int, default=1, help="先頭 N doc の user 本文を stderr 表示")
     # 価格($/Mtok)。両方指定でコスト表示。未指定ならトークンのみ。
     ap.add_argument("--price-upper-in", type=float, default=None)
@@ -118,9 +158,18 @@ def main():
     ap.add_argument("--price-cheap-out", type=float, default=None)
     ap.add_argument("--price-cache-mult", type=float, default=0.1,
                     help="キャッシュ読取の入力単価倍率(概算, 既定0.1)")
-# argparse に追加
-    ap.add_argument("--max-entities-per-doc", type=int, default=15,
-                    help="1リクエスト最大entity数。超過分は同doc_idで複数payloadに分割(context溢れ防止)")
+    # チャンク分割: トークン予算が主。件数は保険の上限。
+    ap.add_argument("--max-entities-per-doc", type=int, default=40,
+                    help="1リクエスト最大entity数(保険の上限。実質はトークン予算で分割)")
+    ap.add_argument("--chars-per-tok", type=float, default=1.3,
+                    help="user_text のトークン概算 文字/tok。密な羅列は ~1.3")
+    ap.add_argument("--server-max", type=int, default=16384,
+                    help="推論サーバの最大コンテキスト長")
+    ap.add_argument("--safety", type=float, default=0.85,
+                    help="入力+出力を server-max のこの割合以下に収める")
+    ap.add_argument("--out-base", type=int, default=120, help="出力トークン基礎量")
+    ap.add_argument("--out-per-ent", type=int, default=90, help="出力トークン/entity")
+    ap.add_argument("--out-cap", type=int, default=4096, help="出力トークン上限")
     args = ap.parse_args()
 
     prelim = load_prelim(args.prelim)
@@ -134,30 +183,52 @@ def main():
         if win is None:
             miss += 1
             continue
-        wtext = win[0][:args.max_window_chars]
+        wtext = truncate_window_centered(win[0], args.max_window_chars)
         by_doc[doc_id].append({
             "id": ent_id, "dataset": dataset, "class": meta["class"],
             "prior": meta["prior"], "section_type": meta["section_type"] or win[1],
             "window": wtext,
         })
 
-    rubric_tok = est_tokens(RUBRIC)
+    rubric_tok = est_tokens(RUBRIC)  # 英語なので既定 cpt=4.0
     cnt = Counter()
     var_in = {"upper": 0, "cheap": 0}
     out_tok = {"upper": 0, "cheap": 0}
     n_docs = {"upper": 0, "cheap": 0}
 
+    budget = int(args.server_max * args.safety)
+
+    def out_budget(k):
+        return min(args.out_cap, args.out_base + k * args.out_per_ent)
+
+    def chunk_by_budget(ents):
+        """rubric(system) + user_text + 出力予算 が budget 以下に収まるよう貪欲にパック。
+        件数上限 --max-entities-per-doc も同時に満たす。"""
+        chunks, cur = [], []
+        for e in ents:
+            trial = cur + [e]
+            need = (rubric_tok
+                    + est_tokens(build_user_text(trial), args.chars_per_tok)
+                    + out_budget(len(trial)))
+            if cur and (need > budget or len(trial) > args.max_entities_per_doc):
+                chunks.append(cur); cur = [e]
+            else:
+                cur = trial
+        if cur:
+            chunks.append(cur)
+        return chunks
+
     shown = 0
+    max_in = 0
     with open(args.out, "w") as fo:
         for doc_id, all_entities in by_doc.items():
-            M = args.max_entities_per_doc
-            chunks = ([all_entities[i:i+M] for i in range(0, len(all_entities), M)]
-                      if M > 0 else [all_entities])
-            for entities in chunks:
+            for entities in chunk_by_budget(all_entities):
                 tier = "upper" if any(e["class"] in DEPOSIT_CLASSES for e in entities) else "cheap"
                 user_text = build_user_text(entities)
                 n_ent = len(entities)
-                max_out = min(2048, 120 + n_ent * 60)
+                max_out = out_budget(n_ent)
+                in_tok = rubric_tok + est_tokens(user_text, args.chars_per_tok)
+                max_in = max(max_in, in_tok + max_out)
                 payload = {
                     "doc_id": doc_id, "tier": tier, "n_entities": n_ent,
                     "expected_ids": [e["id"] for e in entities],
@@ -180,6 +251,11 @@ def main():
     print(f"  docs={cnt['docs']}  entities={cnt['entities']}  "
           f"window欠落(スキップ)={miss}", file=sys.stderr)
     print(f"  rubric(system,共通)≈{rubric_tok} tok", file=sys.stderr)
+    print(f"  最大(入力+出力)/payload ≈ {max_in} tok  (budget={budget} / server-max={args.server_max})",
+          file=sys.stderr)
+    if max_in > budget:
+        print(f"  [WARN] budget 超過の payload あり。--max-window-chars を下げるか "
+              f"--safety を上げてください。", file=sys.stderr)
     for tier in ("upper", "cheap"):
         print(f"  [{tier}] docs={n_docs[tier]}  可変入力≈{var_in[tier]} tok  "
               f"出力上限≈{out_tok[tier]} tok", file=sys.stderr)
