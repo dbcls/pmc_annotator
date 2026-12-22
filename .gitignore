@@ -6,3 +6,10 @@ local.env
 ~$*
 .claude/
 src/pmc_annotator.egg-info/
+
+# post-run scratch (regenerable; kept out of the repo)
+/index.html
+/outputs/
+/step0_additivity_out/
+/step0_additivity_check.sh
+/step0_lost_context.sh
