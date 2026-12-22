@@ -184,3 +184,13 @@ bash scripts/deploy_dashboard_to_pages.sh index.html "Dashboard: pmc000 roles (i
 | 公開 | `build_data_reuse_dashboard` → `deploy_dashboard_to_pages.sh` | `usage_long` ＋ `usage_roles` ＋ `doc_year` | `index.html`（gh-pages） |
 
 （コマンド・フラグは `main`＝`d6690da` のソースに基づく。各スクリプトの詳細は `--help` を参照。）
+
+## Post-run: INSDC namespace-collision cleanup
+Before publishing the dashboard, filter reagent/compound codes shaped like
+INSDC accessions (they pass existence verification but are not data
+citations): single-letter reagents (A23187, Alexa, Hoechst, diets) and
+2-3-letter pharma codes (LY294002, PD/GW/CGS/CGP/GBR...). Run
+`scripts/filter_insdc_collisions.py` (keep-by-default denylist) and feed the
+`*.filtered.tsv` to `build_data_reuse_dashboard`. See
+docs/INSDC_COLLISION_FILTER.md for the method, verified-preserved accessions,
+and the Task-2 togoid_annotator format-validation gate.
