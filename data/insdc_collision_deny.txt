@@ -1,0 +1,7 @@
+# INSDC namespace-collision deny list: compound/reagent codes whose prefix
+# collides with real INSDC accession prefixes (so pattern rules can't catch them).
+# Usage: filter_insdc_collisions.py --deny-extra data/insdc_collision_deny.txt
+AG014699
+FR180204
+FR901228
+R59949
